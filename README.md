@@ -40,6 +40,7 @@ These are real runs on a one-node kind cluster, in a lab that had been up for le
 
 | Scenario | Result |
 |---|---|
+| GitHub Actions | `check` (no cluster) **51 s**; `cluster` (kind, `make up`, `make verify`, an availability burn that must page with a runbook link) **288 s**, both green |
 | `make verify` | all 8 steps pass; 16 dashboard queries return data; nothing pages while traffic is healthy |
 | Total outage (100% 5xx) | `ObsdemoAvailabilityBudgetBurn` **paged within about 40 s**, delivered to the `page` receiver **with a runbook link**; with a 30-day history this would take about 7 minutes (ADR 0001) |
 | Recovery | the 5 min ratio was 0 within minutes, but the page **stayed active about 26 minutes** (the 6x rule needs its 30 min window to clear), then a `resolved` notification arrived |
@@ -56,6 +57,7 @@ These are real runs on a one-node kind cluster, in a lab that had been up for le
 - **A drill that was wrong, three times.** A counter exposes two samples per label set, so my first "3000 tenants" stage already breached the 5000-sample limit;
   Prometheus reads `52MB` as MiB; and re-creating an already-notified alert is silently suppressed by Alertmanager's notification log. The assertions caught all three.
 - **Tempo was OOMKilled** after about three hours at 100% sampling (compaction of the accumulated blocks needed more than 512 Mi), which broke `make verify` on a long-running lab. Limit raised to 1 Gi, retention cut to 1 hour; the real answer is sampling.
+- **CI found what my laptop hid**: `make lint` templated Helm charts from repositories that only existed on my machine (a clean runner has none), so the first GitHub run failed until the target added them itself.
 - **A deprecated chart.** The upstream `grafana/tempo` chart is deprecated, so Tempo is a small manifest pinned by digest ([ADR 0003](docs/adr/0003-lab-limits-and-what-is-not-real.md)).
 - A `ServiceMonitor` field in the wrong place passed lint (CRDs were skipped) and failed only at `make up`; kubeconform now validates the CRD schemas.
 - **My timeout was wrong, not the alert.** I expected a page to clear in 15 minutes; the 30-minute window is the design. The runbook and ADR now say so.
