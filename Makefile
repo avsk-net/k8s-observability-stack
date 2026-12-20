@@ -32,7 +32,12 @@ test-rules:  ## promtool unit tests for every alert (positive case, silent contr
 	$(PROMTOOL) test rules rules-tests/slo.test.yml rules-tests/alerts.test.yml
 routing-test: ## amtool: every kind of alert reaches the right receiver, unroutable ones land in "unrouted"
 	./scripts/test-routing.sh
-lint:        ## yamllint, shellcheck, helm template + kubeconform
+helm-repos:  ## add the Helm repositories (idempotent; a clean machine such as CI has none)
+	@helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null 2>&1 || true
+	@helm repo add grafana https://grafana.github.io/helm-charts >/dev/null 2>&1 || true
+	@helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts >/dev/null 2>&1 || true
+	@helm repo update >/dev/null
+lint: helm-repos ## yamllint, shellcheck, helm template + kubeconform
 	$(VENV)/bin/yamllint -c .yamllint .
 	shellcheck -x -P SCRIPTDIR -S style scripts/*.sh
 	@for c in "kps prometheus-community/kube-prometheus-stack $(KUBE_PROMETHEUS_STACK_VERSION) kube-prometheus-stack" \
@@ -76,4 +81,5 @@ down:        ## delete the cluster (the project-local kubeconfig goes with it)
 	-KUBECONFIG=$(CURDIR)/.lab/kubeconfig kind delete cluster --name obs
 	rm -rf .lab
 
-.PHONY: help venv test rules rules-check test-rules routing-test lint check up deploy verify trigger-errors trigger-latency trigger-down trigger-reset drill-cardinality drill-storage drill-misrouting grafana prometheus alertmanager down
+
+.PHONY: helm-repos help venv test rules rules-check test-rules routing-test lint check up deploy verify trigger-errors trigger-latency trigger-down trigger-reset drill-cardinality drill-storage drill-misrouting grafana prometheus alertmanager down
