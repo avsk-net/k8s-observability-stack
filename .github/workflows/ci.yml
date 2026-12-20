@@ -1,0 +1,55 @@
+---
+name: ci
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Everything that needs no cluster: app tests, generated files are fresh, promtool tests of every alert, amtool routing
+  # tests, yamllint, shellcheck, helm template and kubeconform.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with: {fetch-depth: 0}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12", cache: pip, cache-dependency-path: app/requirements-dev.txt}
+      - run: sudo apt-get install -y --no-install-recommends shellcheck
+      - run: make venv
+      - run: make check
+      - name: Secret scan (full history)
+        run: |
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz | tar -xz gitleaks
+          ./gitleaks detect --source . --redact --verbose
+
+  # The real thing: a one-node kind cluster with the whole stack, the end-to-end verification, and the fast failure triggers.
+  # The slow ones (resolution takes about 30 minutes by design) and the drills are run locally; see docs/measurements.md.
+  cluster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    needs: check
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12", cache: pip, cache-dependency-path: app/requirements-dev.txt}
+      - run: sudo sysctl -w fs.inotify.max_user_instances=1024 fs.inotify.max_user_watches=524288
+      - run: make venv
+      - run: make up
+      - run: make verify
+      - name: Availability burn must page, with a runbook link (resolution is not waited for)
+        run: WAIT_RESOLVE=0 make trigger-errors
+      - run: make trigger-reset
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          export KUBECONFIG="$PWD/.lab/kubeconfig"
+          kubectl get pods -A -o wide || true
+          kubectl -n monitoring logs deploy/alert-sink --tail=60 || true
+          kubectl -n monitoring describe pods | tail -120 || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -40 || true

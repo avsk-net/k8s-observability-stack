@@ -1,0 +1,130 @@
+# kube-prometheus-stack for a one-node lab. Things switched off, and why:
+#  * kubeEtcd, kubeScheduler, kubeControllerManager, kubeProxy: kind binds them to 127.0.0.1, so scraping them only
+#    produces permanent TargetDown noise. Their default rules are off too.
+fullnameOverride: kps
+defaultRules:
+  rules:
+    etcd: false
+    kubeSchedulerAlerting: false
+    kubeSchedulerRecording: false
+    kubeControllerManager: false
+    kubeProxy: false
+kubeEtcd: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeProxy: {enabled: false}
+
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 6h
+    # Size-based retention is what protects the disk; the storage drill lowers this on purpose.
+    retentionSize: 1GB
+    # Pick up ServiceMonitors / PrometheusRules / Probes from every namespace, not only this release's.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    # A real volume (kind's default local-path class), so a Prometheus restart keeps its data and the storage drill
+    # can lower the size limit without wiping what it is measuring.
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources: {requests: {storage: 2Gi}}
+    resources:
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {memory: 1Gi}
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {memory: 128Mi}
+  # Routing is the thing under test (docs/runbooks/alertmanager-misrouting.md), so it is spelled out here and
+  # asserted by `amtool config routes test` (scripts/test-routing.sh). Receivers are webhooks to an in-cluster
+  # sink so the lab needs no Telegram or Slack secret; see docs/adr/0002 for the real receiver.
+  config:
+    global:
+      resolve_timeout: 1m
+    route:
+      receiver: unrouted
+      group_by: [alertname, sloth_service, sloth_slo]
+      group_wait: 10s
+      group_interval: 30s
+      repeat_interval: 1h
+      routes:
+        - receiver: watchdog           # the always-firing dead man's switch
+          matchers: [alertname = "Watchdog"]
+          repeat_interval: 5m
+        - receiver: "null"             # informational noise nobody should be woken for
+          matchers: [alertname =~ "InfoInhibitor"]
+        - receiver: page
+          matchers: [severity =~ "page|critical"]
+        - receiver: ticket
+          matchers: [severity =~ "ticket|warning"]
+        - receiver: "null"
+          matchers: [severity = "info"]
+    receivers:
+      - name: "null"
+      - name: watchdog
+        webhook_configs: [{url: "http://alert-sink.monitoring.svc:8080/watchdog", send_resolved: false}]
+      - name: page
+        webhook_configs: [{url: "http://alert-sink.monitoring.svc:8080/page", send_resolved: true}]
+      - name: ticket
+        webhook_configs: [{url: "http://alert-sink.monitoring.svc:8080/ticket", send_resolved: true}]
+      # Anything that matched no route above lands here. In a healthy system this receiver stays silent.
+      - name: unrouted
+        webhook_configs: [{url: "http://alert-sink.monitoring.svc:8080/unrouted", send_resolved: true}]
+    inhibit_rules:
+      # a page for a service makes its ticket-level twin redundant
+      - source_matchers: [severity = "page"]
+        target_matchers: [severity = "ticket"]
+        equal: [alertname, sloth_service, sloth_slo]
+
+grafana:
+  # The admin password is generated at install time (scripts/up.sh) and never committed.
+  defaultDashboardsEnabled: true     # includes the node-exporter USE-method dashboards
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      searchNamespace: ALL
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  additionalDataSources:
+    - name: Loki
+      uid: loki
+      type: loki
+      access: proxy
+      url: http://loki.monitoring.svc:3100
+      jsonData:
+        # logs -> traces: a trace_id field in a JSON log line becomes a link to that trace in Tempo
+        derivedFields:
+          - name: trace_id
+            matcherRegex: '"trace_id":"(\w+)"'
+            url: '$${__value.raw}'
+            datasourceUid: tempo
+            urlDisplayLabel: Open trace
+    - name: Tempo
+      uid: tempo
+      type: tempo
+      access: proxy
+      url: http://tempo.monitoring.svc:3200
+      jsonData:
+        # traces -> logs: a span jumps to the log lines of the same trace
+        tracesToLogsV2:
+          datasourceUid: loki
+          filterByTraceID: false
+          customQuery: true
+          query: '{service_name="obsdemo"} |= "$${__trace.traceId}"'
+        nodeGraph: {enabled: true}
+
+kube-state-metrics:
+  resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 128Mi}}
+prometheus-node-exporter:
+  resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 64Mi}}
+prometheusOperator:
+  resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 128Mi}}

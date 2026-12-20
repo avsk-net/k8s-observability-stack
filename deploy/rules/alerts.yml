@@ -1,0 +1,95 @@
+# Hand-written alerts: everything that is not an SLO burn rate. Every alert needs a runbook_url that points at a file in
+# docs/runbooks/ (scripts/check-runbooks.py enforces it) and a severity Alertmanager routes on (page, ticket).
+groups:
+  - name: obsdemo.service
+    rules:
+      - alert: ObsdemoDown
+        expr: absent(up{job="obsdemo", namespace="demo"} == 1)
+        for: 1m
+        labels: {severity: page, team: platform}
+        annotations:
+          summary: "No obsdemo target is up (or none is being scraped)"
+          description: "A rejected scrape (sample limit) looks the same as a dead pod: check the ObsdemoScrapeSampleLimitExceeded alert first."
+          runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/obsdemo-down.md"
+      - alert: ObsdemoScrapeSampleLimitExceeded
+        expr: increase(prometheus_target_scrapes_exceeded_sample_limit_total[5m]) > 0
+        for: 1m
+        labels: {severity: page, team: platform}
+        annotations:
+          summary: "A target returned more samples than its sampleLimit and was rejected whole"
+          description: "Prometheus is protected, but that target's metrics (and any SLO built on them) are blind until this is fixed."
+          runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/cardinality-explosion.md"
+  - name: prometheus.capacity
+    rules:
+      - alert: PrometheusSeriesGrowthHigh
+        expr: delta(prometheus_tsdb_head_series[5m]) > 1500
+        for: 2m
+        labels: {severity: ticket, team: platform}
+        annotations:
+          summary: "Prometheus head series grew by more than 1500 in 5 minutes"
+          description: "Usually one metric gained an unbounded label (user id, request id, URL)."
+          runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/cardinality-explosion.md"
+      - alert: PrometheusStorageNearRetentionLimit
+        expr: |
+          (
+            prometheus_tsdb_storage_blocks_bytes
+            + prometheus_tsdb_wal_storage_size_bytes
+            + prometheus_tsdb_head_chunks_storage_size_bytes
+          ) / prometheus_tsdb_retention_limit_bytes > 0.85
+          and prometheus_tsdb_retention_limit_bytes > 0
+        for: 2m
+        labels: {severity: ticket, team: platform}
+        annotations:
+          summary: "Prometheus storage is above 85% of its retention size limit"
+          description: "Retention deletes old blocks to stay under the limit, but the WAL and head cannot be trimmed: if they alone approach the limit, data is lost sooner than the retention time says."
+          runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/prometheus-storage-full.md"
+  - name: alerting.path
+    rules:
+      - alert: AlertmanagerNotificationsFailing
+        expr: sum by (integration) (rate(alertmanager_notifications_failed_total[5m])) > 0
+        for: 1m
+        labels: {severity: ticket, team: platform}
+        annotations:
+          summary: "Alertmanager cannot deliver notifications ({{ $labels.integration }})"
+          description: "Whatever this alert's own route is may be the thing that is broken. Pair it with an external dead man's switch."
+          runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/alertmanager-misrouting.md"
+      - alert: AlertWithoutRoutingLabel
+        expr: |
+          # grouped by "offending_alert", not "alertname": the rule's own alertname label would overwrite it
+          sum by (offending_alert) (
+            label_replace(
+              ALERTS{alertstate="firing", alertname!~"Watchdog|InfoInhibitor", severity!~"page|ticket|critical|warning|info"},
+              "offending_alert", "$1", "alertname", "(.*)")
+          ) > 0
+        for: 1m
+        labels: {severity: ticket, team: platform}
+        annotations:
+          summary: "Alert {{ $labels.offending_alert }} fires without a severity Alertmanager routes on"
+          description: "It falls through to the 'unrouted' receiver. Add a severity label to the rule."
+          runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/alertmanager-misrouting.md"
+  - name: node.use
+    rules:
+      # USE method per node: Utilization, Saturation, Errors.
+      - alert: NodeCPUSaturation
+        expr: node_load1 / count without (cpu, mode) (node_cpu_seconds_total{mode="idle"}) > 2
+        for: 10m
+        labels: {severity: ticket, team: platform}
+        annotations:
+          summary: "Node {{ $labels.instance }} has more than 2 runnable tasks per CPU (saturation)"
+          runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/node-saturation.md"
+      - alert: NodeMemoryUtilizationHigh
+        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes > 0.9
+        for: 10m
+        labels: {severity: ticket, team: platform}
+        annotations:
+          summary: "Node {{ $labels.instance }} memory utilization is above 90%"
+          runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/node-saturation.md"
+      - alert: NodeDiskWillFill
+        expr: |
+          predict_linear(node_filesystem_avail_bytes{fstype=~"ext4|xfs|btrfs"}[1h], 4 * 3600) < 0
+          and node_filesystem_avail_bytes{fstype=~"ext4|xfs|btrfs"} / node_filesystem_size_bytes < 0.15
+        for: 15m
+        labels: {severity: ticket, team: platform}
+        annotations:
+          summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} will be full within 4 hours"
+          runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/node-saturation.md"

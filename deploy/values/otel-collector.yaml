@@ -1,0 +1,50 @@
+# One collector per node: tails the pod log files of the demo namespace and receives OTLP traces from the app.
+mode: daemonset
+image:
+  repository: otel/opentelemetry-collector-contrib
+presets:
+  logsCollection:
+    enabled: true
+    includeCollectorLogs: false
+  kubernetesAttributes:
+    enabled: true
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {memory: 384Mi}
+config:
+  receivers:
+    jaeger: null
+    prometheus: null
+    zipkin: null
+  processors:
+    # keep only the demo namespace: the platform's own logs are not what this lab is about
+    filter/demo:
+      error_mode: ignore
+      logs:
+        log_record:
+          - 'resource.attributes["k8s.namespace.name"] != "demo"'
+    batch: {}
+  exporters:
+    debug: null
+    otlphttp/loki:
+      endpoint: http://loki.monitoring.svc:3100/otlp
+      tls: {insecure: true}
+    otlp/tempo:
+      endpoint: tempo.monitoring.svc:4317
+      tls: {insecure: true}
+  service:
+    pipelines:
+      logs:
+        receivers: [filelog]
+        processors: [k8sattributes, filter/demo, batch]
+        exporters: [otlphttp/loki]
+      traces:
+        receivers: [otlp]
+        processors: [k8sattributes, batch]
+        exporters: [otlp/tempo]
+      metrics: null
+ports:
+  jaeger-compact: {enabled: false}
+  jaeger-thrift: {enabled: false}
+  jaeger-grpc: {enabled: false}
+  zipkin: {enabled: false}

@@ -1,0 +1,63 @@
+# Tempo as a single binary with local storage, kept deliberately small. The upstream `grafana/tempo` Helm chart is deprecated
+# (the supported path is `tempo-distributed`, which needs object storage and many components), so this is a plain manifest
+# pinned by image digest. Lab only: no replication, traces kept 1 hour. See docs/adr/0003.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: tempo, namespace: monitoring}
+data:
+  tempo.yaml: |
+    server: {http_listen_port: 3200}
+    distributor:
+      receivers:
+        otlp:
+          protocols:
+            grpc: {endpoint: "0.0.0.0:4317"}
+            http: {endpoint: "0.0.0.0:4318"}
+    ingester: {max_block_duration: 5m}
+    compactor:
+      compaction: {block_retention: 1h}
+    storage:
+      trace:
+        backend: local
+        wal: {path: /var/tempo/wal}
+        local: {path: /var/tempo/blocks}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: tempo, namespace: monitoring, labels: {app: tempo}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: tempo}}
+  template:
+    metadata: {labels: {app: tempo}}
+    spec:
+      containers:
+        - name: tempo
+          image: grafana/tempo@sha256:65a5789759435f1ef696f1953258b9bbdb18eb571d5ce711ff812d2e128288a4  # 2.9.0
+          args: ["-config.file=/etc/tempo/tempo.yaml"]
+          ports:
+            - {name: http, containerPort: 3200}
+            - {name: otlp-grpc, containerPort: 4317}
+            - {name: otlp-http, containerPort: 4318}
+          readinessProbe: {httpGet: {path: /ready, port: http}, periodSeconds: 5}
+          volumeMounts:
+            - {name: config, mountPath: /etc/tempo}
+            - {name: data, mountPath: /var/tempo}
+          # 512 Mi was OOMKilled while compacting about 3 h of traces at 100% sampling and 20-30 requests per second
+          resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 1Gi}}
+      volumes:
+        - name: config
+          configMap: {name: tempo}
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: tempo, namespace: monitoring, labels: {app: tempo}}
+spec:
+  selector: {app: tempo}
+  ports:
+    - {name: http, port: 3200, targetPort: http}
+    - {name: otlp-grpc, port: 4317, targetPort: otlp-grpc}
+    - {name: otlp-http, port: 4318, targetPort: otlp-http}

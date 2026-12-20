@@ -1,0 +1,66 @@
+# The workload being observed: a two-replica service, and a load generator that can inject faults per request.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: obsdemo, namespace: demo, labels: {app: obsdemo}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: obsdemo}}
+  template:
+    metadata: {labels: {app: obsdemo}}
+    spec:
+      containers:
+        - name: obsdemo
+          image: obsdemo:local
+          imagePullPolicy: IfNotPresent
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - {name: SERVICE_NAME, value: obsdemo}
+            - name: HOST_IP
+              valueFrom: {fieldRef: {fieldPath: status.hostIP}}
+            # the node-local collector (a DaemonSet with hostPort 4318)
+            - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://$(HOST_IP):4318"}
+          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 10, failureThreshold: 3}
+          resources: {requests: {cpu: 50m, memory: 96Mi}, limits: {memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: obsdemo, namespace: demo, labels: {app: obsdemo}}
+spec:
+  selector: {app: obsdemo}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: obsdemo, namespace: demo}
+spec:
+  selector: {matchLabels: {app: obsdemo}}
+  # Safety net against a cardinality explosion: a scrape that returns more than this many samples is REJECTED
+  # whole. That protects Prometheus but also blinds the SLO alerts for this target (see the runbook).
+  sampleLimit: 5000
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      # metricRelabelings are the drill's mitigation (kubectl patch); empty on purpose in the base config.
+  jobLabel: app
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: loadgen, namespace: demo, labels: {app: loadgen}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: loadgen}}
+  template:
+    metadata: {labels: {app: loadgen}}
+    spec:
+      containers:
+        - name: loadgen
+          image: obsdemo:local
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "obsdemo.loadgen"]
+          env: [{name: TARGET, value: "http://obsdemo.demo.svc:8080"}]
+          ports: [{name: control, containerPort: 9000}]
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 192Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true, capabilities: {drop: [ALL]}}

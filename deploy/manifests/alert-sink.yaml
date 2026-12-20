@@ -1,0 +1,26 @@
+# Stands in for Telegram/Slack: records every webhook Alertmanager sends so tests can assert what was routed where.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: alert-sink, namespace: monitoring, labels: {app: alert-sink}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: alert-sink}}
+  template:
+    metadata: {labels: {app: alert-sink}}
+    spec:
+      containers:
+        - name: alert-sink
+          image: obsdemo:local
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "obsdemo.alertsink"]
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /received, port: http}, periodSeconds: 5}
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, runAsNonRoot: true, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: alert-sink, namespace: monitoring}
+spec:
+  selector: {app: alert-sink}
+  ports: [{name: http, port: 8080, targetPort: http}]

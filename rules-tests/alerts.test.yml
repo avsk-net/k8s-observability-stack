@@ -1,0 +1,129 @@
+rule_files:
+  - ../deploy/rules/alerts.yml
+evaluation_interval: 1m
+
+tests:
+  - name: ObsdemoDown fires when no target is up, not while one is
+    interval: 1m
+    input_series:
+      - series: 'up{job="obsdemo",namespace="demo",pod="a"}'
+        values: '1x10 0x20'
+      - series: 'up{job="obsdemo",namespace="demo",pod="b"}'
+        values: '1x10 1x5 0x15'
+    alert_rule_test:
+      - {eval_time: 14m, alertname: ObsdemoDown, exp_alerts: []}       # a is down, b still up
+      - eval_time: 25m
+        alertname: ObsdemoDown
+        exp_alerts:
+          - exp_labels: {severity: page, team: platform}
+            exp_annotations:
+              summary: No obsdemo target is up (or none is being scraped)
+              description: "A rejected scrape (sample limit) looks the same as a dead pod: check the ObsdemoScrapeSampleLimitExceeded alert first."
+              runbook_url: https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/obsdemo-down.md
+
+  - name: a rejected scrape (sample limit) alerts; a healthy counter does not
+    interval: 1m
+    input_series:
+      - series: 'prometheus_target_scrapes_exceeded_sample_limit_total{job="prometheus"}'
+        values: '0x10 0+3x10'
+    alert_rule_test:
+      - {eval_time: 8m, alertname: ObsdemoScrapeSampleLimitExceeded, exp_alerts: []}
+      - eval_time: 14m
+        alertname: ObsdemoScrapeSampleLimitExceeded
+        exp_alerts:
+          - exp_labels: {severity: page, team: platform, job: prometheus}
+            exp_annotations:
+              summary: A target returned more samples than its sampleLimit and was rejected whole
+              description: "Prometheus is protected, but that target's metrics (and any SLO built on them) are blind until this is fixed."
+              runbook_url: https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/cardinality-explosion.md
+
+  - name: series growth - a jump of 2000 series in 5 minutes tickets; normal drift does not
+    interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_head_series{job="prometheus"}'
+        values: '20000+20x10 20200+400x10'
+    alert_rule_test:
+      - {eval_time: 9m, alertname: PrometheusSeriesGrowthHigh, exp_alerts: []}
+      - eval_time: 18m
+        alertname: PrometheusSeriesGrowthHigh
+        exp_alerts:
+          - exp_labels: {severity: ticket, team: platform, job: prometheus}
+            exp_annotations:
+              summary: Prometheus head series grew by more than 1500 in 5 minutes
+              description: Usually one metric gained an unbounded label (user id, request id, URL).
+              runbook_url: https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/cardinality-explosion.md
+
+  - name: storage - 90% of the size limit tickets, 50% does not, and an unset limit (0) never does
+    interval: 1m
+    input_series:
+      - {series: 'prometheus_tsdb_storage_blocks_bytes{job="prometheus"}', values: '50x10 90x10'}
+      - {series: 'prometheus_tsdb_wal_storage_size_bytes{job="prometheus"}', values: '0x20'}
+      - {series: 'prometheus_tsdb_head_chunks_storage_size_bytes{job="prometheus"}', values: '0x20'}
+      - {series: 'prometheus_tsdb_retention_limit_bytes{job="prometheus"}', values: '100x20'}
+      - {series: 'prometheus_tsdb_storage_blocks_bytes{job="unlimited"}', values: '999x20'}
+      - {series: 'prometheus_tsdb_wal_storage_size_bytes{job="unlimited"}', values: '0x20'}
+      - {series: 'prometheus_tsdb_head_chunks_storage_size_bytes{job="unlimited"}', values: '0x20'}
+      - {series: 'prometheus_tsdb_retention_limit_bytes{job="unlimited"}', values: '0x20'}
+    alert_rule_test:
+      - {eval_time: 8m, alertname: PrometheusStorageNearRetentionLimit, exp_alerts: []}
+      - eval_time: 18m
+        alertname: PrometheusStorageNearRetentionLimit
+        exp_alerts:
+          - exp_labels: {severity: ticket, team: platform, job: prometheus}
+            exp_annotations:
+              summary: Prometheus storage is above 85% of its retention size limit
+              description: "Retention deletes old blocks to stay under the limit, but the WAL and head cannot be trimmed: if they alone approach the limit, data is lost sooner than the retention time says."
+              runbook_url: https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/prometheus-storage-full.md
+
+  - name: an alert without a routable severity is itself reported; Watchdog and routable alerts are not
+    interval: 1m
+    input_series:
+      - {series: 'ALERTS{alertname="NoSeverity",alertstate="firing"}', values: '1x10'}
+      - {series: 'ALERTS{alertname="Fine",alertstate="firing",severity="page"}', values: '1x10'}
+      - {series: 'ALERTS{alertname="Watchdog",alertstate="firing"}', values: '1x10'}
+      - {series: 'ALERTS{alertname="Typo",alertstate="firing",severity="pagee"}', values: '1x10'}
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AlertWithoutRoutingLabel
+        exp_alerts:
+          - exp_labels: {severity: ticket, team: platform, offending_alert: NoSeverity}
+            exp_annotations: &routing
+              summary: Alert NoSeverity fires without a severity Alertmanager routes on
+              description: "It falls through to the 'unrouted' receiver. Add a severity label to the rule."
+              runbook_url: https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/alertmanager-misrouting.md
+          - exp_labels: {severity: ticket, team: platform, offending_alert: Typo}
+            exp_annotations:
+              summary: Alert Typo fires without a severity Alertmanager routes on
+              description: "It falls through to the 'unrouted' receiver. Add a severity label to the rule."
+              runbook_url: https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/alertmanager-misrouting.md
+
+  - name: notifications failing tickets only while the failure counter moves
+    interval: 1m
+    input_series:
+      - {series: 'alertmanager_notifications_failed_total{integration="webhook"}', values: '0x10 0+2x10'}
+    alert_rule_test:
+      - {eval_time: 8m, alertname: AlertmanagerNotificationsFailing, exp_alerts: []}
+      - eval_time: 16m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts:
+          - exp_labels: {severity: ticket, team: platform, integration: webhook}
+            exp_annotations:
+              summary: Alertmanager cannot deliver notifications (webhook)
+              description: "Whatever this alert's own route is may be the thing that is broken. Pair it with an external dead man's switch."
+              runbook_url: https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/alertmanager-misrouting.md
+
+  - name: node USE - sustained load above 2 per CPU tickets, a short spike does not
+    interval: 1m
+    input_series:
+      - {series: 'node_cpu_seconds_total{instance="n1",cpu="0",mode="idle"}', values: '0x40'}
+      - {series: 'node_cpu_seconds_total{instance="n1",cpu="1",mode="idle"}', values: '0x40'}
+      - {series: 'node_load1{instance="n1"}', values: '0.5x5 9x3 0.5x5 9x25'}
+    alert_rule_test:
+      - {eval_time: 13m, alertname: NodeCPUSaturation, exp_alerts: []}
+      - eval_time: 35m
+        alertname: NodeCPUSaturation
+        exp_alerts:
+          - exp_labels: {severity: ticket, team: platform, instance: n1}
+            exp_annotations:
+              summary: Node n1 has more than 2 runnable tasks per CPU (saturation)
+              runbook_url: https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/node-saturation.md

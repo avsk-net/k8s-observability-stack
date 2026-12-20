@@ -1,0 +1,48 @@
+# Two SLOs for the demo service, in Sloth's spec. `make rules` turns this into multi-window, multi-burn-rate
+# recording and alerting rules (deploy/rules/generated/slo-rules.yml). Do not hand-write burn-rate PromQL.
+version: "prometheus/v1"
+service: "obsdemo"
+labels:
+  team: platform
+slos:
+  # 99.5% of requests succeed over 30 days. Budget: 0.5% = about 3 h 36 min of total failure per 30 days.
+  - name: "availability"
+    objective: 99.5
+    description: "Share of requests that do not return a 5xx."
+    sli:
+      events:
+        # "or vector(0)": a healthy service has NO 5xx series at all, and an empty result would leave the SLI (and the
+        # error-budget panels) blank exactly when everything is fine.
+        error_query: (sum(rate(http_requests_total{service="obsdemo",status_code=~"5.."}[{{.window}}])) or vector(0))
+        total_query: sum(rate(http_requests_total{service="obsdemo"}[{{.window}}]))
+    alerting:
+      name: ObsdemoAvailabilityBudgetBurn
+      labels: {team: platform}
+      annotations:
+        summary: "obsdemo is burning its availability error budget too fast"
+        runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/slo-availability-burn.md"
+      page_alert:
+        labels: {severity: page}
+      ticket_alert:
+        labels: {severity: ticket}
+  # 95% of requests complete in under 300 ms over 30 days.
+  - name: "latency"
+    objective: 95
+    description: "Share of requests served faster than 300 ms."
+    sli:
+      events:
+        error_query: |
+          sum(rate(http_request_duration_seconds_count{service="obsdemo"}[{{.window}}]))
+          -
+          sum(rate(http_request_duration_seconds_bucket{service="obsdemo",le="0.3"}[{{.window}}]))
+        total_query: sum(rate(http_request_duration_seconds_count{service="obsdemo"}[{{.window}}]))
+    alerting:
+      name: ObsdemoLatencyBudgetBurn
+      labels: {team: platform}
+      annotations:
+        summary: "obsdemo is burning its latency error budget too fast"
+        runbook_url: "https://github.com/avsk-net/k8s-observability-stack/blob/main/docs/runbooks/slo-latency-burn.md"
+      page_alert:
+        labels: {severity: page}
+      ticket_alert:
+        labels: {severity: ticket}

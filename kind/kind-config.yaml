@@ -1,0 +1,13 @@
+# One node on purpose: the observability stack alone needs about 4 GB of images, and every extra kind node
+# duplicates them. The "USE per node" dashboards therefore show one node; see docs/adr/0003.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: InitConfiguration
+        nodeRegistration:
+          kubeletExtraArgs:
+            # let workloads run on the only node; metrics for kube-proxy/etcd are scraped from it too
+            node-labels: "lab=observability"
