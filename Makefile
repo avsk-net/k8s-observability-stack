@@ -71,12 +71,12 @@ drill-storage:   ## failure scenario: Prometheus storage near its limit
 	./scripts/drills.sh storage
 drill-misrouting: ## failure scenario: unroutable alerts and a dead receiver
 	./scripts/drills.sh misrouting
-grafana:     ## open Grafana on http://localhost:3000 (user admin, password in .lab/grafana-password)
-	KUBECONFIG=$(CURDIR)/.lab/kubeconfig kubectl -n monitoring port-forward svc/kps-grafana 3000:80
-prometheus:  ## open Prometheus on http://localhost:9090
-	KUBECONFIG=$(CURDIR)/.lab/kubeconfig kubectl -n monitoring port-forward svc/kps-prometheus 9090:9090
-alertmanager: ## open Alertmanager on http://localhost:9093
-	KUBECONFIG=$(CURDIR)/.lab/kubeconfig kubectl -n monitoring port-forward svc/kps-alertmanager 9093:9093
+grafana:     ## open Grafana on http://localhost:3000 (change with GRAFANA_PORT=13000; user admin, password in .lab/grafana-password)
+	KUBECONFIG=$(CURDIR)/.lab/kubeconfig kubectl -n monitoring port-forward svc/kps-grafana $(or $(GRAFANA_PORT),3000):80
+prometheus:  ## open Prometheus on http://localhost:9090 (change with PROM_PORT=19090)
+	KUBECONFIG=$(CURDIR)/.lab/kubeconfig kubectl -n monitoring port-forward svc/kps-prometheus $(or $(PROM_PORT),9090):9090
+alertmanager: ## open Alertmanager on http://localhost:9093 (change with AM_PORT=19093)
+	KUBECONFIG=$(CURDIR)/.lab/kubeconfig kubectl -n monitoring port-forward svc/kps-alertmanager $(or $(AM_PORT),9093):9093
 down:        ## delete the cluster (the project-local kubeconfig goes with it)
 	-KUBECONFIG=$(CURDIR)/.lab/kubeconfig kind delete cluster --name obs
 	rm -rf .lab

@@ -23,6 +23,7 @@ Look inside a test so you believe it: open `rules-tests/slo.test.yml`. The first
 make up             # kind (1 node) + Prometheus stack + Loki + Tempo + OpenTelemetry Collector + the demo app
 make verify         # metrics, rules, logs, traces, the log-to-trace link, dashboards, Watchdog
 make grafana        # http://localhost:3000   user: admin   password: cat .lab/grafana-password
+                    # port 3000 busy? make grafana GRAFANA_PORT=13000   (likewise PROM_PORT, AM_PORT)
 ```
 In Grafana open **RED: service** (rate, errors, duration, logs), **SLO: error budgets**, and **Node Exporter / USE Method / Node**.
 In the logs panel click a `trace_id`: it opens that trace in Tempo. That link is step 6 of `make verify`.
