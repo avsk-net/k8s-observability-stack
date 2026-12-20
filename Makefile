@@ -10,7 +10,7 @@ KUBECONFORM := docker run --rm -v $(CURDIR):/w -w /w ghcr.io/yannh/kubeconform:v
 
 .DEFAULT_GOAL := help
 help:        ## list targets
-	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
+	@grep -hE '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
 venv:        ## virtualenv with the app's and the tools' Python dependencies (Python 3.12)
 	python3 -m venv $(VENV) && $(VENV)/bin/pip install -q -r app/requirements-dev.txt
